@@ -34,6 +34,8 @@ The project is contained in a single HTML file for simplicity and portability:
 
 This single-file approach makes it easy to distribute and run without build tools.
 
+Note: All the .txt files in the repository are previous versions of the game program.
+
 ## Game Architecture
 The game is built modularly with classes and functions for maintainability. Below is a breakdown of the key components, including line references for navigation in the code.
 
