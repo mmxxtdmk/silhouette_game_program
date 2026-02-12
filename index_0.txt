@@ -1,0 +1,157 @@
+<!DOCTYPE html><html><head><title>Silhouette Spin</title><style>body{margin:0;background:#111;font:48px monospace;color:#0ff;text-align:center;display:flex;align-items:center;justify-content:center;height:100vh;}canvas{border:1px solid #333;cursor:none;touch-action:none;background:#222;image-rendering:pixelated;}</style></head><body><canvas id="c" width="900" height="600"></canvas><script>
+const canvas=document.getElementById('c'),ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,cx=w/2,cy=h/2,scale=220;
+let state='init',level=1,startTime=0,totalLevels=50,celebrateFrames=0,p2=Math.PI/2,p=Math.PI,t2p=Math.PI*2,dt=0,lastTime=0,gp=null,connected=false,audioCtx,osc,gain,gamepadIndex=0;
+const DEADZONE=0.15,ROT_SPEED=2.5,ROT_FINE=1.2,VIBE_INTERVAL=40;
+const verts=[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+const faces=[[0,1,2,3],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
+const edges=[[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+let euler={x:0,y:0,z:0},target={x:0,y:0,z:0},proj=[],targetProj=[],signals={scalar:{pitch:0,yaw:0,roll:0},discrete:{pitch:0,yaw:0,roll:0}};
+let lastVibe=0,matchScore=0;
+
+// Normalize input
+function getSignal(raw){
+  let scalar=0;
+  if(Math.abs(raw)>DEADZONE){
+    scalar=raw>0?(raw-DEADZONE)/(1-DEADZONE):(raw+DEADZONE)/(1-DEADZONE)*-1;
+  }
+  let discrete=Math.round(scalar*10);
+  return{scalar,discrete};
+}
+
+// Mechanics
+const rotation={
+  update(s){
+    euler.x+=s.pitch*ROT_SPEED*dt; euler.x=Math.max(-p2,Math.min(p2,euler.x));
+    euler.y+=s.yaw*ROT_SPEED*dt;
+    euler.z+=s.roll*ROT_FINE*dt; euler.z=Math.max(-p2,Math.min(p2,euler.z));
+  }
+};
+const scoring={
+  get(e,t){
+    const ad=(a,b,p=t2p)=>(delta=>Math.min(delta,p-delta))(((a-b)%p+p)%p);
+    const dx=ad(e.x,t.x,p)/p2,dy=ad(e.y,t.y,t2p)/p,dz=ad(e.z,t.z,p)/p2;
+    return 1-(dx+dy+dz)/3;
+  }
+};
+const feedback={
+  update(score){
+    // Vibe
+    const now=performance.now();
+    if(gp?.vibrationActuator?.type==='dual-rumble' && now-lastVibe>VIBE_INTERVAL){
+      gp.vibrationActuator.playEffect('dual-rumble',{duration:VIBE_INTERVAL,weakMagnitude:score*0.6,strongMagnitude:score});
+      lastVibe=now;
+    }
+    // Audio hum
+    osc.frequency.value=150+score*400;
+    gain.gain.value=Math.pow(score,2)*0.15;
+  }
+};
+const levelMgr={
+  genTarget(){
+    target.x=(Math.random()-0.5)*p; target.y=Math.random()*t2p; target.z=(Math.random()-0.5)*p;
+    projectCube(target,targetProj);
+  },
+  advance(){
+    level++; celebrateFrames=30;
+    if(level>totalLevels){state='win';return;}
+    this.genTarget();
+  }
+};
+
+// Project cube verts to screen/pz
+function projectCube(eu, pout){
+  const ex=eu.x,ey=eu.y,ez=eu.z,cx=Math.cos(ex),sx=Math.sin(ex),cy=Math.cos(ey),sy=Math.sin(ey),cz=Math.cos(ez),sz=Math.sin(ez);
+  const m00=cy*cz, m01=-cy*sz, m02=sy;
+  const m10=cx*sz + sx*sy*cz, m11=cx*cz - sx*sy*sz, m12=-sx*cy;
+  const m20=sx*sz - cx*sy*cz, m21=sx*cz + cx*sy*sz, m22=cx*cy;
+  for(let i=0;i<8;i++){
+    const v=verts[i],vx=v[0],vy=v[1],vz=v[2];
+    pout[i]={x:(m00*vx + m01*vy + m02*vz)*scale + cx, y:(m10*vx + m11*vy + m12*vz)*scale + cy, z:m20*vx + m21*vy + m22*vz};
+  }
+}
+
+// Render
+function render(score=0){
+  ctx.fillStyle='#111'; ctx.fillRect(0,0,w,h);
+  if(state==='init'||state==='start'){
+    ctx.fillStyle='#0ff'; ctx.font='64px monospace'; ctx.textAlign='center';
+    ctx.fillText(state==='init'?'Connect Gamepad!':'Press A to Start!',cx,cy-50);
+    ctx.font='32px monospace'; ctx.fillText('Rotate cube to match silhouette. Vibe guides you.',cx,cy+50);
+    if(connected)ctx.fillText('Gamepad Ready!',cx,cy+100);
+    return;
+  }
+  if(state==='paused'){ render(0); ctx.fillStyle='rgba(0,0,0,0.7)'; ctx.fillRect(0,0,w,h); ctx.fillStyle='#fff'; ctx.font='48px monospace'; ctx.fillText('PAUSED',cx,cy); ctx.font='32px'; ctx.fillText('A: Resume  B: Quit',cx,cy+60); return; }
+  if(state==='win'){ render(0); ctx.fillStyle='#0f0'; ctx.font='48px monospace'; ctx.textAlign='center'; ctx.fillText(`Master Spinner!`,cx,cy-50); ctx.font='32px'; const t=(performance.now()-startTime)/1000|0; ctx.fillText(`${t}s - Level ${level-1}/${totalLevels}`,cx,cy+20); ctx.fillText('A: Restart',cx,cy+80); return; }
+  // Cube
+  projectCube(euler,proj);
+  const faceZs=faces.map((f,i)=>({i,z:f.reduce((s,j)=>s+proj[j].z,0)/4}));
+  faceZs.sort((a,b)=>b.z-a.z);
+  for(let fi of faceZs){
+    const f=faces[fi.i];
+    ctx.beginPath(); ctx.moveTo(proj[f[0]].x,proj[f[0]].y);
+    for(let k=1;k<4;k++)ctx.lineTo(proj[f[k]].x,proj[f[k]].y);
+    ctx.closePath();
+    ctx.fillStyle=`hsl(${180+score*80},70%,${45+score*25}%)`; ctx.fill();
+  }
+  // Silhouette glow + outline
+  ctx.strokeStyle=`rgba(0,255,0,${score*0.3})`; ctx.lineWidth=18; ctx.lineCap='round'; ctx.lineJoin='round';
+  for(let e of edges){
+    const p1=targetProj[e[0]],p2=targetProj[e[1]];
+    ctx.beginPath(); ctx.moveTo(p1.x,p1.y); ctx.lineTo(p2.x,p2.y); ctx.stroke();
+  }
+  ctx.strokeStyle='#000'; ctx.lineWidth=4;
+  for(let e of edges){
+    const p1=targetProj[e[0]],p2=targetProj[e[1]];
+    ctx.beginPath(); ctx.moveTo(p1.x,p1.y); ctx.lineTo(p2.x,p2.y); ctx.stroke();
+  }
+  // UI
+  ctx.fillStyle='rgba(0,255,0,0.9)'; ctx.font='bold 28px monospace'; ctx.textAlign='left';
+  ctx.fillText(`Level ${level}/${totalLevels}`,20,40);
+  ctx.fillRect(20,55,score*180,12); ctx.strokeStyle='#000'; ctx.lineWidth=1; ctx.strokeRect(20,55,180,12);
+}
+
+// Audio init/pop
+function initAudio(){
+  audioCtx=new AudioContext(); osc=audioCtx.createOscillator(); osc.type='sine'; gain=audioCtx.createGain(); osc.connect(gain); gain.connect(audioCtx.destination); osc.start(); gain.gain.value=0;
+}
+function playPop(){
+  const o=audioCtx.createOscillator(); o.type='sine';
+  const g=audioCtx.createGain(); g.gain.setValueAtTime(0,audioCtx.currentTime); g.gain.linearRampToValueAtTime(0.4,audioCtx.currentTime+0.01); g.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.15);
+  const startF=700; o.frequency.setValueAtTime(startF,audioCtx.currentTime); o.frequency.linearRampToValueAtTime(startF*1.6,audioCtx.currentTime+0.15);
+  o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.15);
+}
+
+// Poll/update
+function loop(time){
+  dt=(time-lastTime)/16.66; dt=Math.min(1,dt); lastTime=time; // ~60fps clamp
+  const gps=navigator.getGamepads();
+  gp=gps[0]; connected=!!gp;
+  if(state==='init'&&connected){state='start';}
+  if(gp){
+    const s=getSignal(gp.axes[0]),p=getSignal(gp.axes[1]),r=getSignal(gp.axes[2]);
+    signals.scalar.yaw=s.scalar; signals.scalar.pitch=-p.scalar; signals.scalar.roll=r.scalar; // invert pitch
+    signals.discrete.yaw=s.discrete; signals.discrete.pitch=-p.discrete; signals.discrete.roll=r.discrete;
+    if(gp.buttons[0].pressed){ // A
+      if(state==='start'){state='playing'; startTime=performance.now(); levelMgr.genTarget(); canvas.requestFullscreen?.(); initAudio();}
+      else if(state==='paused') state='playing';
+      else if(state==='win') {state='start'; level=1;}
+    }
+    if(gp.buttons[1].pressed && state==='playing'){state='paused';}
+  }
+  if(state==='playing'){
+    rotation.update(signals.scalar);
+    matchScore=scoring.get(euler,target);
+    feedback.update(matchScore);
+    if(matchScore>=0.99 && celebrateFrames===0){ playPop(); levelMgr.advance(); }
+    if(celebrateFrames>0){ celebrateFrames--; euler.y+=0.4; } // spin celebrate
+    render(matchScore);
+  }else{
+    render();
+  }
+  requestAnimationFrame(loop);
+}
+loop();
+document.addEventListener('pointerdown',e=>e.preventDefault(),{capture:true});
+document.addEventListener('keydown',e=>e.preventDefault(),{capture:true});
+document.body.style.touchAction='none'; canvas.style.touchAction='none';
+</script></body></html>

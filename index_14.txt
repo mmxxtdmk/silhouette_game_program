@@ -1,0 +1,1139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Silhouette Spin - Complete MVP</title>
+    <style>
+        body {
+            margin: 0;
+            background: #111;
+            overflow: hidden;
+            font-family: monospace;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            background: #222;
+            image-rendering: pixelated;
+            touch-action: none;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="c"></canvas>
+    <script>
+        'use strict';
+
+        const CONSTANTS = {
+            DEADZONE: 0.15,
+            TICK_ANGLE_2D: 2.5,
+            TICK_ANGLE_3D: 1.5,
+            SPEED_SLOW_THRESHOLD: 0.33,
+            SPEED_MEDIUM_THRESHOLD: 0.66,
+            TICKS_PER_SEC_SLOW: 8,
+            TICKS_PER_SEC_MEDIUM: 16,
+            TICKS_PER_SEC_FAST: 28,
+            FINE_CONTROL_MULTIPLIER: 0.4,
+            TICK_AUDIO_DURATION: 0.03,
+            TICK_HAPTIC_DURATION: 15,
+            TICK_HAPTIC_MAGNITUDE: 0.15,
+            PULSE_MIN_INTERVAL: 100,
+            PULSE_MAX_INTERVAL: 800,
+            PULSE_DURATION: 60,
+            PULSE_INTENSITY: 0.5,
+            SHAKE_DURATION: 20,
+            SHAKE_INTENSITY: 12,
+            BASE_POINTS: 100,
+            SPEED_BONUS_MAX: 50,
+            PRECISION_BONUS: 25,
+            DIFFICULTY_MIN_SPEED: 0.7,
+            DIFFICULTY_MAX_SPEED: 1.5,
+            DIFFICULTY_MIN_PRECISION: 0.95,
+            DIFFICULTY_MAX_PRECISION: 0.99,
+            CELEBRATE_FRAMES: 30,
+            UNLOCK_FRAMES: 90,
+            TOTAL_LEVELS: 50,
+            MODE_UNLOCK_LEVEL: 16,
+            MAX_PRESTIGE: 100,
+            PI: Math.PI,
+            HALF_PI: Math.PI / 2,
+            TWO_PI: Math.PI * 2,
+            DEG_TO_RAD: Math.PI / 180,
+            RAD_TO_DEG: 180 / Math.PI
+        };
+
+        const SHAPE_LIBRARY_2D = [
+            { name: "The Classic Octagon", vertices: [[0,1],[0.7,0.7],[1,0],[0.7,-0.7],[0,-1],[-0.7,-0.7],[-1,0],[-0.7,0.7]] },
+            { name: "Wonky Hexagon", vertices: [[0,1],[0.9,0.5],[0.8,-0.6],[0,-1],[-0.9,-0.4],[-0.7,0.6]] },
+            { name: "The Squashed Star", vertices: [[0,1],[0.3,0.3],[1,0.2],[0.4,-0.2],[0.6,-1],[0,-0.4],[-0.6,-1],[-0.4,-0.2],[-1,0.2],[-0.3,0.3]] },
+            { name: "Lumpy Pentagon", vertices: [[0,1],[0.95,0.3],[0.6,-0.9],[-0.6,-0.9],[-0.95,0.3]] },
+            { name: "Abstract Art", vertices: [[0,1],[0.5,0.6],[0.9,0.3],[0.7,-0.2],[0.9,-0.7],[0.3,-0.9],[-0.4,-0.8],[-0.8,-0.3],[-0.6,0.4]] },
+            { name: "The Wobbly Square", vertices: [[0.1,0.95],[0.95,0.15],[0.85,-0.9],[-0.1,-0.95],[-0.95,-0.1],[-0.85,0.9]] },
+            { name: "Pointy Boi", vertices: [[0,1],[0.4,0.2],[0.95,0],[0.5,-0.3],[0.7,-0.9],[0,-0.5],[-0.7,-0.9],[-0.5,-0.3],[-0.95,0],[-0.4,0.2]] },
+            { name: "The Shrug", vertices: [[0,0.9],[0.6,0.7],[0.9,0.2],[0.8,-0.4],[0.3,-0.9],[-0.3,-0.9],[-0.8,-0.4],[-0.9,0.2],[-0.6,0.7]] },
+            { name: "Quirky Triangle", vertices: [[0,1],[0.9,-0.5],[-0.85,-0.6]] },
+            { name: "The Gentle Wave", vertices: [[0,1],[0.5,0.8],[1,0.4],[0.8,-0.2],[0.5,-0.7],[0,-0.9],[-0.5,-0.7],[-0.8,-0.2],[-1,0.4],[-0.5,0.8]] },
+            { name: "Chonky Diamond", vertices: [[0,1],[0.7,0.2],[0.9,-0.6],[0,-0.95],[-0.9,-0.6],[-0.7,0.2]] },
+            { name: "The Fancy Cross", vertices: [[0.3,1],[0.3,0.3],[1,0.3],[1,-0.3],[0.3,-0.3],[0.3,-1],[-0.3,-1],[-0.3,-0.3],[-1,-0.3],[-1,0.3],[-0.3,0.3],[-0.3,1]] },
+            { name: "Sleepy Crescent", vertices: [[0.8,0.5],[0.9,0],[0.7,-0.6],[0.2,-0.9],[-0.3,-0.8],[-0.7,-0.4],[-0.9,0.1],[-0.8,0.6],[-0.4,0.9],[0.1,1]] },
+            { name: "Confused Hexagon", vertices: [[0,1],[0.6,0.6],[1,0.1],[0.8,-0.7],[-0.2,-0.95],[-0.9,-0.3]] },
+            { name: "The Grand Finale", vertices: [[0,1],[0.2,0.5],[0.6,0.7],[0.9,0.3],[1,-0.2],[0.7,-0.7],[0.3,-0.95],[-0.3,-0.95],[-0.7,-0.7],[-1,-0.2],[-0.9,0.3],[-0.6,0.7],[-0.2,0.5]] }
+        ];
+
+        const SHAPE_LIBRARY_3D = [
+            { name: "The Honest Cube", vertices: [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]] },
+            { name: "Tall Boi", vertices: [[-0.7,-1.5,-0.7],[0.7,-1.5,-0.7],[0.7,1.5,-0.7],[-0.7,1.5,-0.7],[-0.7,-1.5,0.7],[0.7,-1.5,0.7],[0.7,1.5,0.7],[-0.7,1.5,0.7]] },
+            { name: "Flat Stanley", vertices: [[-1.2,-0.4,-0.4],[1.2,-0.4,-0.4],[1.2,0.4,-0.4],[-1.2,0.4,-0.4],[-1.2,-0.4,0.4],[1.2,-0.4,0.4],[1.2,0.4,0.4],[-1.2,0.4,0.4]] },
+            { name: "The Brick", vertices: [[-1.3,-0.6,-0.6],[1.3,-0.6,-0.6],[1.3,0.6,-0.6],[-1.3,0.6,-0.6],[-1.3,-0.6,0.6],[1.3,-0.6,0.6],[1.3,0.6,0.6],[-1.3,0.6,0.6]] },
+            { name: "Chonky Cube", vertices: [[-1.2,-1.2,-1.2],[1.2,-1.2,-1.2],[1.2,1.2,-1.2],[-1.2,1.2,-1.2],[-1.2,-1.2,1.2],[1.2,-1.2,1.2],[1.2,1.2,1.2],[-1.2,1.2,1.2]] },
+            { name: "Smol Cube", vertices: [[-0.8,-0.8,-0.8],[0.8,-0.8,-0.8],[0.8,0.8,-0.8],[-0.8,0.8,-0.8],[-0.8,-0.8,0.8],[0.8,-0.8,0.8],[0.8,0.8,0.8],[-0.8,0.8,0.8]] },
+            { name: "The Monolith", vertices: [[-0.5,-1.5,-0.5],[0.5,-1.5,-0.5],[0.5,1.5,-0.5],[-0.5,1.5,-0.5],[-0.5,-1.5,0.5],[0.5,-1.5,0.5],[0.5,1.5,0.5],[-0.5,1.5,0.5]] },
+            { name: "Wide Lad", vertices: [[-1.4,-0.5,-0.7],[1.4,-0.5,-0.7],[1.4,0.5,-0.7],[-1.4,0.5,-0.7],[-1.4,-0.5,0.7],[1.4,-0.5,0.7],[1.4,0.5,0.7],[-1.4,0.5,0.7]] },
+            { name: "The Domino", vertices: [[-1.1,-0.5,-0.5],[1.1,-0.5,-0.5],[1.1,0.5,-0.5],[-1.1,0.5,-0.5],[-1.1,-0.5,0.5],[1.1,-0.5,0.5],[1.1,0.5,0.5],[-1.1,0.5,0.5]] },
+            { name: "Absolute Unit", vertices: [[-1.3,-1.1,-1.1],[1.3,-1.1,-1.1],[1.3,1.1,-1.1],[-1.3,1.1,-1.1],[-1.3,-1.1,1.1],[1.3,-1.1,1.1],[1.3,1.1,1.1],[-1.3,1.1,1.1]] },
+            { name: "Slim Jim", vertices: [[-0.4,-1.3,-0.4],[0.4,-1.3,-0.4],[0.4,1.3,-0.4],[-0.4,1.3,-0.4],[-0.4,-1.3,0.4],[0.4,-1.3,0.4],[0.4,1.3,0.4],[-0.4,1.3,0.4]] },
+            { name: "The Pancake", vertices: [[-1.2,-0.3,-1.2],[1.2,-0.3,-1.2],[1.2,0.3,-1.2],[-1.2,0.3,-1.2],[-1.2,-0.3,1.2],[1.2,-0.3,1.2],[1.2,0.3,1.2],[-1.2,0.3,1.2]] },
+            { name: "The Slab", vertices: [[-1.4,-0.4,-0.9],[1.4,-0.4,-0.9],[1.4,0.4,-0.9],[-1.4,0.4,-0.9],[-1.4,-0.4,0.9],[1.4,-0.4,0.9],[1.4,0.4,0.9],[-1.4,0.4,0.9]] },
+            { name: "Stumpy", vertices: [[-0.9,-0.6,-0.9],[0.9,-0.6,-0.9],[0.9,0.6,-0.9],[-0.9,0.6,-0.9],[-0.9,-0.6,0.9],[0.9,-0.6,0.9],[0.9,0.6,0.9],[-0.9,0.6,0.9]] },
+            { name: "The Plank", vertices: [[-1.5,-0.3,-0.4],[1.5,-0.3,-0.4],[1.5,0.3,-0.4],[-1.5,0.3,-0.4],[-1.5,-0.3,0.4],[1.5,-0.3,0.4],[1.5,0.3,0.4],[-1.5,0.3,0.4]] },
+            { name: "Elongated Cube", vertices: [[-0.6,-1.2,-0.6],[0.6,-1.2,-0.6],[0.6,1.2,-0.6],[-0.6,1.2,-0.6],[-0.6,-1.2,0.6],[0.6,-1.2,0.6],[0.6,1.2,0.6],[-0.6,1.2,0.6]] },
+            { name: "The Loaf", vertices: [[-1.1,-0.7,-0.8],[1.1,-0.7,-0.8],[1.1,0.7,-0.8],[-1.1,0.7,-0.8],[-1.1,-0.7,0.8],[1.1,-0.7,0.8],[1.1,0.7,0.8],[-1.1,0.7,0.8]] },
+            { name: "Compact Boi", vertices: [[-0.85,-0.85,-0.85],[0.85,-0.85,-0.85],[0.85,0.85,-0.85],[-0.85,0.85,-0.85],[-0.85,-0.85,0.85],[0.85,-0.85,0.85],[0.85,0.85,0.85],[-0.85,0.85,0.85]] },
+            { name: "The Skyscraper", vertices: [[-0.5,-1.6,-0.5],[0.5,-1.6,-0.5],[0.5,1.6,-0.5],[-0.5,1.6,-0.5],[-0.5,-1.6,0.5],[0.5,-1.6,0.5],[0.5,1.6,0.5],[-0.5,1.6,0.5]] },
+            { name: "The Credit Card", vertices: [[-1.3,-0.2,-0.8],[1.3,-0.2,-0.8],[1.3,0.2,-0.8],[-1.3,0.2,-0.8],[-1.3,-0.2,0.8],[1.3,-0.2,0.8],[1.3,0.2,0.8],[-1.3,0.2,0.8]] },
+            { name: "Beefy Box", vertices: [[-1.15,-1.0,-1.0],[1.15,-1.0,-1.0],[1.15,1.0,-1.0],[-1.15,1.0,-1.0],[-1.15,-1.0,1.0],[1.15,-1.0,1.0],[1.15,1.0,1.0],[-1.15,1.0,1.0]] },
+            { name: "The Stick", vertices: [[-0.35,-1.4,-0.35],[0.35,-1.4,-0.35],[0.35,1.4,-0.35],[-0.35,1.4,-0.35],[-0.35,-1.4,0.35],[0.35,-1.4,0.35],[0.35,1.4,0.35],[-0.35,1.4,0.35]] },
+            { name: "The Wafer", vertices: [[-1.15,-0.25,-1.0],[1.15,-0.25,-1.0],[1.15,0.25,-1.0],[-1.15,0.25,-1.0],[-1.15,-0.25,1.0],[1.15,-0.25,1.0],[1.15,0.25,1.0],[-1.15,0.25,1.0]] },
+            { name: "Chunky Monkey", vertices: [[-1.05,-1.05,-1.05],[1.05,-1.05,-1.05],[1.05,1.05,-1.05],[-1.05,1.05,-1.05],[-1.05,-1.05,1.05],[1.05,-1.05,1.05],[1.05,1.05,1.05],[-1.05,1.05,1.05]] },
+            { name: "The Ruler", vertices: [[-1.5,-0.25,-0.35],[1.5,-0.25,-0.35],[1.5,0.25,-0.35],[-1.5,0.25,-0.35],[-1.5,-0.25,0.35],[1.5,-0.25,0.35],[1.5,0.25,0.35],[-1.5,0.25,0.35]] },
+            { name: "Perfect Cube", vertices: [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]] },
+            { name: "Rectangular Prism", vertices: [[-1.25,-0.75,-0.75],[1.25,-0.75,-0.75],[1.25,0.75,-0.75],[-1.25,0.75,-0.75],[-1.25,-0.75,0.75],[1.25,-0.75,0.75],[1.25,0.75,0.75],[-1.25,0.75,0.75]] },
+            { name: "The Tower", vertices: [[-0.55,-1.45,-0.55],[0.55,-1.45,-0.55],[0.55,1.45,-0.55],[-0.55,1.45,-0.55],[-0.55,-1.45,0.55],[0.55,-1.45,0.55],[0.55,1.45,0.55],[-0.55,1.45,0.55]] },
+            { name: "The Mattress", vertices: [[-1.35,-0.35,-1.05],[1.35,-0.35,-1.05],[1.35,0.35,-1.05],[-1.35,0.35,-1.05],[-1.35,-0.35,1.05],[1.35,-0.35,1.05],[1.35,0.35,1.05],[-1.35,0.35,1.05]] },
+            { name: "Long Boi", vertices: [[-1.4,-0.55,-0.65],[1.4,-0.55,-0.65],[1.4,0.55,-0.65],[-1.4,0.55,-0.65],[-1.4,-0.55,0.65],[1.4,-0.55,0.65],[1.4,0.55,0.65],[-1.4,0.55,0.65]] },
+            { name: "The Pillar", vertices: [[-0.6,-1.35,-0.6],[0.6,-1.35,-0.6],[0.6,1.35,-0.6],[-0.6,1.35,-0.6],[-0.6,-1.35,0.6],[0.6,-1.35,0.6],[0.6,1.35,0.6],[-0.6,1.35,0.6]] },
+            { name: "Wide Box", vertices: [[-1.45,-0.6,-0.75],[1.45,-0.6,-0.75],[1.45,0.6,-0.75],[-1.45,0.6,-0.75],[-1.45,-0.6,0.75],[1.45,-0.6,0.75],[1.45,0.6,0.75],[-1.45,0.6,0.75]] },
+            { name: "The Square Donut", vertices: [[-1.1,-0.65,-0.95],[1.1,-0.65,-0.95],[1.1,0.65,-0.95],[-1.1,0.65,-0.95],[-1.1,-0.65,0.95],[1.1,-0.65,0.95],[1.1,0.65,0.95],[-1.1,0.65,0.95]] },
+            { name: "Mega Cube", vertices: [[-1.25,-1.25,-1.25],[1.25,-1.25,-1.25],[1.25,1.25,-1.25],[-1.25,1.25,-1.25],[-1.25,-1.25,1.25],[1.25,-1.25,1.25],[1.25,1.25,1.25],[-1.25,1.25,1.25]] },
+            { name: "The Grand Finale Cube", vertices: [[-1.2,-1.1,-1.15],[1.2,-1.1,-1.15],[1.2,1.1,-1.15],[-1.2,1.1,-1.15],[-1.2,-1.1,1.15],[1.2,-1.1,1.15],[1.2,1.1,1.15],[-1.2,1.1,1.15]] }
+        ];
+
+        const Utils = {
+            clamp(value, min, max) {
+                return Math.max(min, Math.min(max, value));
+            },
+            normalizeAngle(angle) {
+                const normalized = angle % CONSTANTS.TWO_PI;
+                return normalized < 0 ? normalized + CONSTANTS.TWO_PI : normalized;
+            },
+            angleDifference(a, b, period = CONSTANTS.TWO_PI) {
+                const diff = ((a - b) % period + period) % period;
+                return Math.min(diff, period - diff);
+            },
+            getSpeedTier(scalarInput) {
+                const abs = Math.abs(scalarInput);
+                if (abs < CONSTANTS.DEADZONE) return 'none';
+                if (abs < CONSTANTS.SPEED_SLOW_THRESHOLD) return 'slow';
+                if (abs < CONSTANTS.SPEED_MEDIUM_THRESHOLD) return 'medium';
+                return 'fast';
+            },
+            getTicksPerSecond(tier) {
+                switch (tier) {
+                    case 'slow': return CONSTANTS.TICKS_PER_SEC_SLOW;
+                    case 'medium': return CONSTANTS.TICKS_PER_SEC_MEDIUM;
+                    case 'fast': return CONSTANTS.TICKS_PER_SEC_FAST;
+                    default: return 0;
+                }
+            }
+        };
+
+        class DifficultyManager {
+            constructor() {
+                this.currentLevel = 1;
+            }
+            setLevel(level) {
+                this.currentLevel = level;
+            }
+            getProgress() {
+                return (this.currentLevel - 1) / (CONSTANTS.TOTAL_LEVELS - 1);
+            }
+            getSpeedMultiplier() {
+                const progress = this.getProgress();
+                return CONSTANTS.DIFFICULTY_MIN_SPEED + (CONSTANTS.DIFFICULTY_MAX_SPEED - CONSTANTS.DIFFICULTY_MIN_SPEED) * progress;
+            }
+            getMatchThreshold() {
+                const progress = this.getProgress();
+                return CONSTANTS.DIFFICULTY_MIN_PRECISION + (CONSTANTS.DIFFICULTY_MAX_PRECISION - CONSTANTS.DIFFICULTY_MIN_PRECISION) * progress;
+            }
+            getTicksPerSecond(tier) {
+                const multiplier = this.getSpeedMultiplier();
+                const base = Utils.getTicksPerSecond(tier);
+                return base * multiplier;
+            }
+        }
+
+        class InputHandler {
+            constructor() {
+                this.gamepad = null;
+                this.connected = false;
+                this.signals = {
+                    scalar: { yaw: 0, pitch: 0, roll: 0 },
+                    discrete: { yaw: 0, pitch: 0, roll: 0 },
+                    speedTier: { yaw: 'none', pitch: 'none', roll: 'none' }
+                };
+                this.buttonStates = {
+                    a: false,
+                    b: false,
+                    aPrev: false,
+                    bPrev: false
+                };
+            }
+            normalizeAxis(rawValue) {
+                const absValue = Math.abs(rawValue);
+                if (absValue < CONSTANTS.DEADZONE) {
+                    return { scalar: 0, discrete: 0, speedTier: 'none' };
+                }
+                const normalized = (absValue - CONSTANTS.DEADZONE) / (1 - CONSTANTS.DEADZONE);
+                const scalar = rawValue > 0 ? normalized : -normalized;
+                const discrete = Math.round(scalar * 10);
+                const speedTier = Utils.getSpeedTier(scalar);
+                return { scalar, discrete, speedTier };
+            }
+            update() {
+                const gamepads = navigator.getGamepads();
+                this.gamepad = gamepads[0] || gamepads[1] || gamepads[2] || gamepads[3];
+                this.connected = !!this.gamepad;
+                if (!this.gamepad) return;
+
+                const leftX = this.normalizeAxis(this.gamepad.axes[0]);
+                const leftY = this.normalizeAxis(this.gamepad.axes[1]);
+                const rightX = this.normalizeAxis(this.gamepad.axes[2] || 0);
+
+                this.signals.scalar.yaw = leftX.scalar;
+                this.signals.discrete.yaw = leftX.discrete;
+                this.signals.speedTier.yaw = leftX.speedTier;
+
+                this.signals.scalar.pitch = -leftY.scalar;
+                this.signals.discrete.pitch = -leftY.discrete;
+                this.signals.speedTier.pitch = leftY.speedTier;
+
+                this.signals.scalar.roll = rightX.scalar;
+                this.signals.discrete.roll = rightX.discrete;
+                this.signals.speedTier.roll = rightX.speedTier;
+
+                this.buttonStates.aPrev = this.buttonStates.a;
+                this.buttonStates.bPrev = this.buttonStates.b;
+                this.buttonStates.a = this.gamepad.buttons[0]?.pressed || false;
+                this.buttonStates.b = this.gamepad.buttons[1]?.pressed || false;
+            }
+            isButtonPressed(button) {
+                return this.buttonStates[button] && !this.buttonStates[button + 'Prev'];
+            }
+            getGamepad() {
+                return this.gamepad;
+            }
+            isConnected() {
+                return this.connected;
+            }
+        }
+
+        class AudioManager {
+            constructor() {
+                this.context = null;
+                this.feedbackOsc = null;
+                this.feedbackGain = null;
+                this.initialized = false;
+            }
+            init() {
+                if (this.initialized) return;
+                this.context = new AudioContext();
+                this.feedbackOsc = this.context.createOscillator();
+                this.feedbackOsc.type = 'sine';
+                this.feedbackGain = this.context.createGain();
+                this.feedbackOsc.connect(this.feedbackGain);
+                this.feedbackGain.connect(this.context.destination);
+                this.feedbackOsc.start();
+                this.feedbackGain.gain.value = 0;
+                this.initialized = true;
+            }
+            updateAlignmentFeedback(score) {
+                if (!this.initialized) return;
+                this.feedbackOsc.frequency.value = 150 + score * 400;
+                this.feedbackGain.gain.value = Math.pow(score, 2) * 0.15;
+            }
+            stopAlignmentFeedback() {
+                if (!this.initialized) return;
+                this.feedbackGain.gain.value = 0;
+            }
+            playTick(speedTier) {
+                if (!this.initialized) return;
+                const osc = this.context.createOscillator();
+                osc.type = 'sine';
+                const gain = this.context.createGain();
+                
+                let volume = 0.08;
+                let freq = 300;
+                switch (speedTier) {
+                    case 'slow':
+                        volume = 0.06;
+                        freq = 250;
+                        break;
+                    case 'medium':
+                        volume = 0.08;
+                        freq = 350;
+                        break;
+                    case 'fast':
+                        volume = 0.1;
+                        freq = 450;
+                        break;
+                }
+
+                gain.gain.setValueAtTime(0, this.context.currentTime);
+                gain.gain.linearRampToValueAtTime(volume, this.context.currentTime + 0.005);
+                gain.gain.exponentialRampToValueAtTime(0.001, this.context.currentTime + CONSTANTS.TICK_AUDIO_DURATION);
+                
+                osc.frequency.setValueAtTime(freq, this.context.currentTime);
+                osc.connect(gain);
+                gain.connect(this.context.destination);
+                osc.start();
+                osc.stop(this.context.currentTime + CONSTANTS.TICK_AUDIO_DURATION);
+            }
+            playSuccess() {
+                if (!this.initialized) return;
+                const osc = this.context.createOscillator();
+                osc.type = 'sine';
+                const gain = this.context.createGain();
+                
+                gain.gain.setValueAtTime(0, this.context.currentTime);
+                gain.gain.linearRampToValueAtTime(0.4, this.context.currentTime + 0.01);
+                gain.gain.exponentialRampToValueAtTime(0.01, this.context.currentTime + 0.15);
+                
+                const startFreq = 700;
+                osc.frequency.setValueAtTime(startFreq, this.context.currentTime);
+                osc.frequency.linearRampToValueAtTime(startFreq * 1.6, this.context.currentTime + 0.15);
+                
+                osc.connect(gain);
+                gain.connect(this.context.destination);
+                osc.start();
+                osc.stop(this.context.currentTime + 0.15);
+            }
+        }
+
+        class HapticFeedback {
+            constructor(input) {
+                this.input = input;
+                this.lastPulseTime = 0;
+            }
+            updateAlignmentFeedback(score) {
+                const now = performance.now();
+                const pulseInterval = CONSTANTS.PULSE_MAX_INTERVAL - (CONSTANTS.PULSE_MAX_INTERVAL - CONSTANTS.PULSE_MIN_INTERVAL) * score;
+                
+                if (now - this.lastPulseTime >= pulseInterval) {
+                    this.triggerPulse();
+                    this.lastPulseTime = now;
+                }
+            }
+            triggerPulse() {
+                const gamepad = this.input.getGamepad();
+                if (!gamepad?.vibrationActuator || gamepad.vibrationActuator.type !== 'dual-rumble') return;
+                
+                gamepad.vibrationActuator.playEffect('dual-rumble', {
+                    duration: CONSTANTS.PULSE_DURATION,
+                    weakMagnitude: CONSTANTS.PULSE_INTENSITY * 0.6,
+                    strongMagnitude: CONSTANTS.PULSE_INTENSITY
+                });
+            }
+            stopAlignmentFeedback() {
+                const gamepad = this.input.getGamepad();
+                if (!gamepad?.vibrationActuator || gamepad.vibrationActuator.type !== 'dual-rumble') return;
+                gamepad.vibrationActuator.reset();
+                this.lastPulseTime = 0;
+            }
+            playTick() {
+                const gamepad = this.input.getGamepad();
+                if (!gamepad?.vibrationActuator || gamepad.vibrationActuator.type !== 'dual-rumble') return;
+                
+                gamepad.vibrationActuator.playEffect('dual-rumble', {
+                    duration: CONSTANTS.TICK_HAPTIC_DURATION,
+                    weakMagnitude: CONSTANTS.TICK_HAPTIC_MAGNITUDE,
+                    strongMagnitude: CONSTANTS.TICK_HAPTIC_MAGNITUDE
+                });
+            }
+        }
+
+        class TickController {
+            constructor(audio, haptic, difficulty) {
+                this.audio = audio;
+                this.haptic = haptic;
+                this.difficulty = difficulty;
+                this.tickAccumulator = 0;
+            }
+            update(speedTier, deltaTime, isFineControl = false) {
+                if (speedTier === 'none') {
+                    this.tickAccumulator = 0;
+                    return 0;
+                }
+                
+                let ticksPerSecond = this.difficulty.getTicksPerSecond(speedTier);
+                if (isFineControl) {
+                    ticksPerSecond *= CONSTANTS.FINE_CONTROL_MULTIPLIER;
+                }
+                
+                this.tickAccumulator += deltaTime;
+                
+                const framesPerTick = 60 / ticksPerSecond;
+                const ticksToExecute = Math.floor(this.tickAccumulator / framesPerTick);
+                
+                if (ticksToExecute > 0) {
+                    this.tickAccumulator -= ticksToExecute * framesPerTick;
+                    this.audio.playTick(speedTier);
+                    this.haptic.playTick();
+                }
+                
+                return ticksToExecute;
+            }
+            reset() {
+                this.tickAccumulator = 0;
+            }
+        }
+
+        class Shape2D {
+            constructor(audio, haptic, difficulty) {
+                this.currentShapeIndex = 0;
+                this.vertices = [];
+                this.shapeName = "";
+                this.angle = 0;
+                this.targetAngle = 0;
+                this.leftTickController = new TickController(audio, haptic, difficulty);
+                this.rightTickController = new TickController(audio, haptic, difficulty);
+            }
+            setShapeForLevel(level) {
+                this.currentShapeIndex = (level - 1) % SHAPE_LIBRARY_2D.length;
+                const shape = SHAPE_LIBRARY_2D[this.currentShapeIndex];
+                this.vertices = shape.vertices;
+                this.shapeName = shape.name;
+            }
+            setRandomTarget() {
+                this.targetAngle = Math.random() * CONSTANTS.TWO_PI;
+            }
+            update(signals, deltaTime) {
+                const leftTicks = this.leftTickController.update(signals.speedTier.yaw, deltaTime, false);
+                const rightTicks = this.rightTickController.update(signals.speedTier.roll, deltaTime, true);
+                
+                if (leftTicks > 0) {
+                    const direction = signals.scalar.yaw < 0 ? 1 : -1;
+                    this.angle += direction * leftTicks * CONSTANTS.TICK_ANGLE_2D * CONSTANTS.DEG_TO_RAD;
+                }
+                
+                if (rightTicks > 0) {
+                    const direction = signals.scalar.roll < 0 ? 1 : -1;
+                    this.angle += direction * rightTicks * CONSTANTS.TICK_ANGLE_2D * CONSTANTS.DEG_TO_RAD;
+                }
+                
+                this.angle = Utils.normalizeAngle(this.angle);
+            }
+            getScore() {
+                const diff = Utils.angleDifference(this.angle, this.targetAngle);
+                return 1 - diff / CONSTANTS.PI;
+            }
+            project(scale, centerX, centerY) {
+                const cos = Math.cos(this.angle);
+                const sin = Math.sin(this.angle);
+                return this.vertices.map(v => ({
+                    x: (v[0] * cos - v[1] * sin) * scale + centerX,
+                    y: (v[0] * sin + v[1] * cos) * scale + centerY
+                }));
+            }
+            projectTarget(scale, centerX, centerY) {
+                const cos = Math.cos(this.targetAngle);
+                const sin = Math.sin(this.targetAngle);
+                return this.vertices.map(v => ({
+                    x: (v[0] * cos - v[1] * sin) * scale + centerX,
+                    y: (v[0] * sin + v[1] * cos) * scale + centerY
+                }));
+            }
+            reset() {
+                this.angle = 0;
+                this.leftTickController.reset();
+                this.rightTickController.reset();
+            }
+        }
+
+        class Shape3D {
+            constructor(audio, haptic, difficulty) {
+                this.currentShapeIndex = 0;
+                this.shapeName = "";
+                this.vertices = [];
+                this.faces = [[0,1,2,3],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
+                this.edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+                this.faceColors = ['#e74c3c','#3498db','#2ecc71','#f39c12','#9b59b6','#1abc9c'];
+                
+                this.euler = { x: 0, y: 0, z: 0 };
+                this.targetEuler = { x: 0, y: 0, z: 0 };
+                this.projected = new Array(8).fill(null).map(() => ({ x: 0, y: 0, z: 0 }));
+                this.targetProjected = new Array(8).fill(null).map(() => ({ x: 0, y: 0, z: 0 }));
+                
+                this.pitchTickController = new TickController(audio, haptic, difficulty);
+                this.yawTickController = new TickController(audio, haptic, difficulty);
+                this.rollTickController = new TickController(audio, haptic, difficulty);
+            }
+            setShapeForLevel(level) {
+                this.currentShapeIndex = (level - CONSTANTS.MODE_UNLOCK_LEVEL) % SHAPE_LIBRARY_3D.length;
+                const shape = SHAPE_LIBRARY_3D[this.currentShapeIndex];
+                this.shapeName = shape.name;
+                this.vertices = shape.vertices;
+            }
+            setRandomTarget() {
+                this.targetEuler.x = (Math.random() - 0.5) * CONSTANTS.PI;
+                this.targetEuler.y = Math.random() * CONSTANTS.TWO_PI;
+                this.targetEuler.z = (Math.random() - 0.5) * CONSTANTS.PI;
+                this.projectEuler(this.targetEuler, this.targetProjected);
+            }
+            update(signals, deltaTime) {
+                const pitchTicks = this.pitchTickController.update(signals.speedTier.pitch, deltaTime, false);
+                const yawTicks = this.yawTickController.update(signals.speedTier.yaw, deltaTime, false);
+                const rollTicks = this.rollTickController.update(signals.speedTier.roll, deltaTime, true);
+                
+                if (pitchTicks > 0) {
+                    const direction = signals.scalar.pitch > 0 ? 1 : -1;
+                    this.euler.x += direction * pitchTicks * CONSTANTS.TICK_ANGLE_3D * CONSTANTS.DEG_TO_RAD;
+                    this.euler.x = Utils.clamp(this.euler.x, -CONSTANTS.HALF_PI, CONSTANTS.HALF_PI);
+                }
+                
+                if (yawTicks > 0) {
+                    const direction = signals.scalar.yaw < 0 ? 1 : -1;
+                    this.euler.y += direction * yawTicks * CONSTANTS.TICK_ANGLE_3D * CONSTANTS.DEG_TO_RAD;
+                    this.euler.y = Utils.normalizeAngle(this.euler.y);
+                }
+                
+                if (rollTicks > 0) {
+                    const direction = signals.scalar.roll < 0 ? 1 : -1;
+                    this.euler.z += direction * rollTicks * CONSTANTS.TICK_ANGLE_3D * CONSTANTS.DEG_TO_RAD;
+                    this.euler.z = Utils.clamp(this.euler.z, -CONSTANTS.HALF_PI, CONSTANTS.HALF_PI);
+                }
+            }
+            getScore() {
+                const dx = Utils.angleDifference(this.euler.x, this.targetEuler.x, CONSTANTS.PI) / CONSTANTS.HALF_PI;
+                const dy = Utils.angleDifference(this.euler.y, this.targetEuler.y, CONSTANTS.TWO_PI) / CONSTANTS.PI;
+                const dz = Utils.angleDifference(this.euler.z, this.targetEuler.z, CONSTANTS.PI) / CONSTANTS.HALF_PI;
+                return 1 - (dx + dy + dz) / 3;
+            }
+            projectEuler(euler, output) {
+                const cx = Math.cos(euler.x);
+                const sx = Math.sin(euler.x);
+                const cy = Math.cos(euler.y);
+                const sy = Math.sin(euler.y);
+                const cz = Math.cos(euler.z);
+                const sz = Math.sin(euler.z);
+                
+                const m00 = cy * cz;
+                const m01 = -cy * sz;
+                const m02 = sy;
+                const m10 = cx * sz + sx * sy * cz;
+                const m11 = cx * cz - sx * sy * sz;
+                const m12 = -sx * cy;
+                const m20 = sx * sz - cx * sy * cz;
+                const m21 = sx * cz + cx * sy * sz;
+                const m22 = cx * cy;
+                
+                for (let i = 0; i < 8; i++) {
+                    const v = this.vertices[i];
+                    output[i] = {
+                        x: m00 * v[0] + m01 * v[1] + m02 * v[2],
+                        y: m10 * v[0] + m11 * v[1] + m12 * v[2],
+                        z: m20 * v[0] + m21 * v[1] + m22 * v[2]
+                    };
+                }
+            }
+            project(scale, centerX, centerY) {
+                this.projectEuler(this.euler, this.projected);
+                for (let i = 0; i < 8; i++) {
+                    this.projected[i].x = this.projected[i].x * scale + centerX;
+                    this.projected[i].y = this.projected[i].y * scale + centerY;
+                }
+                return this.projected;
+            }
+            projectTarget(scale, centerX, centerY) {
+                for (let i = 0; i < 8; i++) {
+                    this.targetProjected[i].x = this.targetProjected[i].x * scale + centerX;
+                    this.targetProjected[i].y = this.targetProjected[i].y * scale + centerY;
+                }
+                return this.targetProjected;
+            }
+            reset() {
+                this.euler = { x: 0, y: 0, z: 0 };
+                this.pitchTickController.reset();
+                this.yawTickController.reset();
+                this.rollTickController.reset();
+            }
+        }
+
+        class Renderer {
+            constructor(canvas) {
+                this.canvas = canvas;
+                this.ctx = canvas.getContext('2d');
+                this.width = 0;
+                this.height = 0;
+                this.centerX = 0;
+                this.centerY = 0;
+                this.scale = 0;
+                this.shakeOffsetX = 0;
+                this.shakeOffsetY = 0;
+                this.resize();
+            }
+            resize() {
+                this.width = this.canvas.width = window.innerWidth | 0;
+                this.height = this.canvas.height = window.innerHeight | 0;
+                this.centerX = this.width / 2;
+                this.centerY = this.height / 2;
+                this.scale = Math.floor(Math.min((this.width - 80) / 4.2, (this.height - 200) / 4.2));
+            }
+            setShake(offsetX, offsetY) {
+                this.shakeOffsetX = offsetX;
+                this.shakeOffsetY = offsetY;
+            }
+            clear() {
+                this.ctx.fillStyle = '#111';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+            }
+            drawShape2D(shape, score) {
+                this.ctx.save();
+                this.ctx.translate(this.shakeOffsetX, this.shakeOffsetY);
+                
+                const projected = shape.project(this.scale, this.centerX, this.centerY);
+                const targetProj = shape.projectTarget(this.scale, this.centerX, this.centerY);
+                
+                this.ctx.strokeStyle = `rgba(0,255,0,${score * 0.3})`;
+                this.ctx.lineWidth = 18;
+                this.ctx.lineCap = 'round';
+                this.ctx.lineJoin = 'round';
+                this.ctx.beginPath();
+                this.ctx.moveTo(targetProj[0].x, targetProj[0].y);
+                for (let i = 1; i < targetProj.length; i++) {
+                    this.ctx.lineTo(targetProj[i].x, targetProj[i].y);
+                }
+                this.ctx.closePath();
+                this.ctx.stroke();
+                
+                this.ctx.strokeStyle = '#000';
+                this.ctx.lineWidth = 4;
+                this.ctx.beginPath();
+                this.ctx.moveTo(targetProj[0].x, targetProj[0].y);
+                for (let i = 1; i < targetProj.length; i++) {
+                    this.ctx.lineTo(targetProj[i].x, targetProj[i].y);
+                }
+                this.ctx.closePath();
+                this.ctx.stroke();
+                
+                this.ctx.beginPath();
+                this.ctx.moveTo(projected[0].x, projected[0].y);
+                for (let i = 1; i < projected.length; i++) {
+                    this.ctx.lineTo(projected[i].x, projected[i].y);
+                }
+                this.ctx.closePath();
+                this.ctx.fillStyle = `hsl(${180 + score * 80},70%,${45 + score * 25}%)`;
+                this.ctx.fill();
+                this.ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+                this.ctx.lineWidth = 3;
+                this.ctx.stroke();
+                
+                this.ctx.restore();
+            }
+            drawShape3D(shape, score) {
+                this.ctx.save();
+                this.ctx.translate(this.shakeOffsetX, this.shakeOffsetY);
+                
+                const projected = shape.project(this.scale, this.centerX - 120, this.centerY);
+                
+                const facesWithDepth = shape.faces.map((face, i) => ({
+                    index: i,
+                    z: face.reduce((sum, vertIdx) => sum + projected[vertIdx].z, 0) / 4
+                }));
+                facesWithDepth.sort((a, b) => a.z - b.z);
+                
+                for (let faceData of facesWithDepth) {
+                    const face = shape.faces[faceData.index];
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(projected[face[0]].x, projected[face[0]].y);
+                    for (let k = 1; k < 4; k++) {
+                        this.ctx.lineTo(projected[face[k]].x, projected[face[k]].y);
+                    }
+                    this.ctx.closePath();
+                    this.ctx.fillStyle = shape.faceColors[faceData.index];
+                    this.ctx.globalAlpha = 0.7 + score * 0.3;
+                    this.ctx.fill();
+                    this.ctx.globalAlpha = 1.0;
+                }
+                
+                this.ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+                this.ctx.lineWidth = 2;
+                this.ctx.lineCap = 'round';
+                for (let edge of shape.edges) {
+                    const p1 = projected[edge[0]];
+                    const p2 = projected[edge[1]];
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(p1.x, p1.y);
+                    this.ctx.lineTo(p2.x, p2.y);
+                    this.ctx.stroke();
+                }
+                
+                this.ctx.restore();
+            }
+            draw3DTarget(shape) {
+                const boxSize = Math.min(this.scale * 1.2, 200);
+                const boxX = this.width - boxSize - 40;
+                const boxY = this.centerY - boxSize / 2;
+                
+                this.ctx.strokeStyle = '#0f0';
+                this.ctx.lineWidth = 4;
+                this.ctx.strokeRect(boxX, boxY, boxSize, boxSize);
+                this.ctx.fillStyle = 'rgba(0,255,0,0.1)';
+                this.ctx.fillRect(boxX, boxY, boxSize, boxSize);
+                
+                this.ctx.fillStyle = '#0f0';
+                this.ctx.font = 'bold 18px monospace';
+                this.ctx.textAlign = 'center';
+                this.ctx.fillText('MATCH THIS', boxX + boxSize / 2, boxY - 8);
+                
+                const targetProjected = shape.projectTarget(boxSize * 0.35, boxX + boxSize / 2, boxY + boxSize / 2);
+                
+                const faceDepth = shape.faces.map((face, i) => ({
+                    index: i,
+                    z: face.reduce((sum, vertIdx) => sum + targetProjected[vertIdx].z, 0) / 4
+                }));
+                faceDepth.sort((a, b) => a.z - b.z);
+                
+                for (let faceData of faceDepth) {
+                    const face = shape.faces[faceData.index];
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(targetProjected[face[0]].x, targetProjected[face[0]].y);
+                    for (let k = 1; k < 4; k++) {
+                        this.ctx.lineTo(targetProjected[face[k]].x, targetProjected[face[k]].y);
+                    }
+                    this.ctx.closePath();
+                    this.ctx.fillStyle = shape.faceColors[faceData.index];
+                    this.ctx.globalAlpha = 0.9;
+                    this.ctx.fill();
+                    this.ctx.globalAlpha = 1.0;
+                }
+                
+                this.ctx.strokeStyle = '#000';
+                this.ctx.lineWidth = 1.5;
+                for (let edge of shape.edges) {
+                    const p1 = targetProjected[edge[0]];
+                    const p2 = targetProjected[edge[1]];
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(p1.x, p1.y);
+                    this.ctx.lineTo(p2.x, p2.y);
+                    this.ctx.stroke();
+                }
+            }
+            drawStars(prestige) {
+                if (prestige === 0) return;
+                
+                this.ctx.fillStyle = '#FFD700';
+                this.ctx.font = 'bold 24px monospace';
+                this.ctx.textAlign = 'right';
+                const starCount = Math.min(prestige, 10);
+                const starText = '★'.repeat(starCount);
+                this.ctx.fillText(starText, this.width - 20, 85);
+                
+                if (prestige > 10) {
+                    this.ctx.font = '18px monospace';
+                    this.ctx.fillText(`x${prestige}`, this.width - 20, 105);
+                }
+            }
+            drawHUD(level, mode, score, signals, difficulty, totalScore, shapeName, prestige) {
+                this.ctx.fillStyle = 'rgba(0,255,0,0.95)';
+                this.ctx.textAlign = 'left';
+                this.ctx.font = 'bold 28px monospace';
+                this.ctx.fillText(`Level ${level}/${CONSTANTS.TOTAL_LEVELS} | ${mode.toUpperCase()}`, 20, 35);
+                
+                if (shapeName) {
+                    this.ctx.font = '20px monospace';
+                    this.ctx.fillStyle = '#0ff';
+                    this.ctx.fillText(`"${shapeName}"`, 20, 65);
+                }
+                
+                this.ctx.fillStyle = 'rgba(0,255,0,0.95)';
+                this.ctx.fillRect(20, 75, score * (this.width - 60), 16);
+                this.ctx.strokeStyle = '#000';
+                this.ctx.lineWidth = 2;
+                this.ctx.strokeRect(20, 75, this.width - 60, 16);
+                
+                this.ctx.fillStyle = '#fff';
+                this.ctx.font = 'bold 32px monospace';
+                this.ctx.textAlign = 'right';
+                this.ctx.fillText(`SCORE: ${totalScore}`, this.width - 20, 50);
+                
+                this.drawStars(prestige);
+                
+                const threshold = difficulty.getMatchThreshold();
+                const speedMult = difficulty.getSpeedMultiplier();
+                this.ctx.fillStyle = '#888';
+                this.ctx.font = '18px monospace';
+                this.ctx.textAlign = 'left';
+                this.ctx.fillText(`Difficulty: ${(speedMult * 100).toFixed(0)}% speed | ${(threshold * 100).toFixed(1)}% match`, 20, 110);
+            }
+            drawStartScreen(connected) {
+                this.ctx.fillStyle = '#0ff';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 48px monospace';
+                this.ctx.fillText(connected ? 'Press A to Start!' : 'Connect Gamepad!', this.centerX, this.centerY - 60);
+                this.ctx.font = '28px monospace';
+                this.ctx.fillText('Match shapes with mechanical precision', this.centerX, this.centerY + 20);
+                this.ctx.font = '24px monospace';
+                this.ctx.fillText('Left Stick: Rotate | Right Stick: Fine Control', this.centerX, this.centerY + 60);
+                if (connected) {
+                    this.ctx.fillStyle = '#0f0';
+                    this.ctx.fillText('Gamepad Ready!', this.centerX, this.centerY + 110);
+                }
+            }
+            drawUnlockScreen() {
+                this.ctx.fillStyle = 'rgba(0,0,0,0.5)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                this.ctx.fillStyle = '#0f0';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 52px monospace';
+                this.ctx.fillText('3D MODE UNLOCKED!', this.centerX, this.centerY);
+                this.ctx.font = 'bold 32px monospace';
+                this.ctx.fillText('Match the colorful cube orientation!', this.centerX, this.centerY + 60);
+            }
+            drawPauseScreen() {
+                this.ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                this.ctx.fillStyle = '#fff';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 56px monospace';
+                this.ctx.fillText('PAUSED', this.centerX, this.centerY);
+                this.ctx.font = '32px monospace';
+                this.ctx.fillText('A: Resume   B: Quit', this.centerX, this.centerY + 70);
+            }
+            drawQuitConfirm() {
+                this.ctx.fillStyle = 'rgba(0,0,0,0.9)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                this.ctx.fillStyle = '#f00';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 48px monospace';
+                this.ctx.fillText('QUIT GAME?', this.centerX, this.centerY - 60);
+                this.ctx.fillStyle = '#fff';
+                this.ctx.font = '28px monospace';
+                this.ctx.fillText('ALL PROGRESS WILL BE LOST', this.centerX, this.centerY);
+                this.ctx.font = '32px monospace';
+                this.ctx.fillStyle = '#f00';
+                this.ctx.fillText('A: Yes, Quit   B: Cancel', this.centerX, this.centerY + 70);
+            }
+            drawWinScreen(level, startTime, totalScore, prestige) {
+                this.ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                this.ctx.fillStyle = '#0f0';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 56px monospace';
+                this.ctx.fillText('GAME COMPLETE!', this.centerX, this.centerY - 100);
+                this.ctx.font = 'bold 40px monospace';
+                this.ctx.fillText(`Final Score: ${totalScore}`, this.centerX, this.centerY - 40);
+                this.ctx.font = '32px monospace';
+                const totalTime = ((performance.now() - startTime) / 1000) | 0;
+                this.ctx.fillText(`Time: ${totalTime}s`, this.centerX, this.centerY + 10);
+                
+                if (prestige < CONSTANTS.MAX_PRESTIGE) {
+                    this.ctx.fillStyle = '#FFD700';
+                    this.ctx.font = 'bold 36px monospace';
+                    this.ctx.fillText('GO PRESTIGE?', this.centerX, this.centerY + 70);
+                    this.ctx.fillStyle = '#fff';
+                    this.ctx.font = '28px monospace';
+                    this.ctx.fillText('(Like Call of Duty, but cooler)', this.centerX, this.centerY + 105);
+                    this.ctx.fillText(`Current Prestige: ${prestige}/${CONSTANTS.MAX_PRESTIGE}`, this.centerX, this.centerY + 140);
+                    this.ctx.font = '32px monospace';
+                    this.ctx.fillStyle = '#0f0';
+                    this.ctx.fillText('A: Prestige   B: Quit', this.centerX, this.centerY + 185);
+                } else {
+                    this.ctx.fillStyle = '#FFD700';
+                    this.ctx.font = 'bold 36px monospace';
+                    this.ctx.fillText('MAX PRESTIGE ACHIEVED!', this.centerX, this.centerY + 70);
+                    this.ctx.fillStyle = '#fff';
+                    this.ctx.font = '28px monospace';
+                    this.ctx.fillText('You are a legend!', this.centerX, this.centerY + 110);
+                    this.ctx.font = '32px monospace';
+                    this.ctx.fillText('A: Play Again   B: Quit', this.centerX, this.centerY + 160);
+                }
+            }
+        }
+
+        class Game {
+            constructor() {
+                this.canvas = document.getElementById('c');
+                this.input = new InputHandler();
+                this.audio = new AudioManager();
+                this.haptic = new HapticFeedback(this.input);
+                this.difficulty = new DifficultyManager();
+                this.renderer = new Renderer(this.canvas);
+                
+                this.shape2D = new Shape2D(this.audio, this.haptic, this.difficulty);
+                this.shape3D = new Shape3D(this.audio, this.haptic, this.difficulty);
+                
+                this.state = 'init';
+                this.mode = '2d';
+                this.level = 1;
+                this.score = 0;
+                this.totalScore = 0;
+                this.prestige = 0;
+                this.levelStartTime = 0;
+                this.startTime = 0;
+                this.celebrateFrames = 0;
+                this.showUnlockFrames = 0;
+                this.shakeFrames = 0;
+                this.lastTime = 0;
+                this.deltaTime = 0;
+                
+                window.addEventListener('resize', () => this.renderer.resize());
+                document.addEventListener('pointerdown', e => e.preventDefault(), { capture: true });
+                document.addEventListener('keydown', e => e.preventDefault(), { capture: true });
+                document.body.style.touchAction = 'none';
+            }
+            
+            init() {
+                this.loop(0);
+            }
+            
+            loop(time) {
+                this.deltaTime = Math.min(1, (time - this.lastTime) / 16.66);
+                this.lastTime = time;
+                
+                this.input.update();
+                this.updateState();
+                this.render();
+                
+                requestAnimationFrame(t => this.loop(t));
+            }
+            
+            updateState() {
+                switch (this.state) {
+                    case 'init':
+                        if (this.input.isConnected()) {
+                            this.state = 'start';
+                        }
+                        break;
+                        
+                    case 'start':
+                        if (this.input.isButtonPressed('a')) {
+                            this.startGame();
+                        }
+                        break;
+                        
+                    case 'playing':
+                        this.updatePlaying();
+                        break;
+                        
+                    case 'paused':
+                        if (this.input.isButtonPressed('a')) {
+                            this.state = 'playing';
+                        } else if (this.input.isButtonPressed('b')) {
+                            this.state = 'quitconfirm';
+                        }
+                        break;
+                        
+                    case 'quitconfirm':
+                        if (this.input.isButtonPressed('a')) {
+                            this.audio.stopAlignmentFeedback();
+                            this.haptic.stopAlignmentFeedback();
+                            this.fullReset();
+                        } else if (this.input.isButtonPressed('b')) {
+                            this.state = 'paused';
+                        }
+                        break;
+                        
+                    case 'win':
+                        if (this.input.isButtonPressed('a')) {
+                            if (this.prestige < CONSTANTS.MAX_PRESTIGE) {
+                                this.prestige++;
+                                this.reset();
+                            } else {
+                                this.reset();
+                            }
+                        } else if (this.input.isButtonPressed('b')) {
+                            this.fullReset();
+                        }
+                        break;
+                }
+            }
+            
+            startGame() {
+                this.state = 'playing';
+                this.startTime = performance.now();
+                this.levelStartTime = performance.now();
+                this.generateTarget();
+                this.canvas.requestFullscreen?.();
+                this.audio.init();
+            }
+            
+            updatePlaying() {
+                if (this.input.isButtonPressed('b')) {
+                    this.audio.stopAlignmentFeedback();
+                    this.haptic.stopAlignmentFeedback();
+                    this.state = 'paused';
+                    return;
+                }
+                
+                if (this.shakeFrames > 0) {
+                    this.shakeFrames--;
+                    const intensity = CONSTANTS.SHAKE_INTENSITY * (this.shakeFrames / CONSTANTS.SHAKE_DURATION);
+                    this.renderer.setShake(
+                        (Math.random() - 0.5) * intensity * 2,
+                        (Math.random() - 0.5) * intensity * 2
+                    );
+                    if (this.shakeFrames === 0) {
+                        this.renderer.setShake(0, 0);
+                    }
+                }
+                
+                if (this.celebrateFrames > 0) {
+                    this.celebrateFrames--;
+                    this.showUnlockFrames = Math.max(0, this.showUnlockFrames - 1);
+                    const spin = 0.5 * this.deltaTime;
+                    if (this.mode === '2d') {
+                        this.shape2D.angle += spin * CONSTANTS.DEG_TO_RAD;
+                    } else {
+                        this.shape3D.euler.y += spin * CONSTANTS.DEG_TO_RAD;
+                    }
+                    return;
+                }
+                
+                if (this.mode === '2d') {
+                    this.shape2D.update(this.input.signals, this.deltaTime);
+                    this.score = this.shape2D.getScore();
+                } else {
+                    this.shape3D.update(this.input.signals, this.deltaTime);
+                    this.score = this.shape3D.getScore();
+                }
+                
+                this.audio.updateAlignmentFeedback(this.score);
+                this.haptic.updateAlignmentFeedback(this.score);
+                
+                const threshold = this.difficulty.getMatchThreshold();
+                if (this.score >= threshold && this.celebrateFrames === 0 && this.shakeFrames === 0) {
+                    this.advanceLevel();
+                }
+            }
+            
+            generateTarget() {
+                if (this.mode === '2d') {
+                    this.shape2D.setShapeForLevel(this.level);
+                    this.shape2D.setRandomTarget();
+                } else {
+                    this.shape3D.setShapeForLevel(this.level);
+                    this.shape3D.setRandomTarget();
+                }
+            }
+            
+            calculateLevelPoints() {
+                const timeElapsed = (performance.now() - this.levelStartTime) / 1000;
+                const speedBonus = Math.max(0, CONSTANTS.SPEED_BONUS_MAX - Math.floor(timeElapsed / 2));
+                const precisionBonus = this.score >= 0.995 ? CONSTANTS.PRECISION_BONUS : 0;
+                return CONSTANTS.BASE_POINTS + speedBonus + precisionBonus;
+            }
+            
+            advanceLevel() {
+                const points = this.calculateLevelPoints();
+                this.totalScore += points;
+                this.audio.playSuccess();
+                this.level++;
+                this.difficulty.setLevel(this.level);
+                this.celebrateFrames = CONSTANTS.CELEBRATE_FRAMES;
+                this.shakeFrames = CONSTANTS.SHAKE_DURATION;
+                this.levelStartTime = performance.now();
+                
+                if (this.level === CONSTANTS.MODE_UNLOCK_LEVEL) {
+                    this.mode = '3d';
+                    this.shape3D.reset();
+                    this.showUnlockFrames = CONSTANTS.UNLOCK_FRAMES;
+                    this.celebrateFrames = 60;
+                }
+                
+                if (this.level > CONSTANTS.TOTAL_LEVELS) {
+                    this.state = 'win';
+                    return;
+                }
+                
+                this.generateTarget();
+            }
+            
+            reset() {
+                this.state = 'start';
+                this.mode = '2d';
+                this.level = 1;
+                this.difficulty.setLevel(1);
+                this.score = 0;
+                this.totalScore = 0;
+                this.celebrateFrames = 0;
+                this.showUnlockFrames = 0;
+                this.shakeFrames = 0;
+                this.shape2D.reset();
+                this.shape3D.reset();
+                this.renderer.setShake(0, 0);
+            }
+            
+            fullReset() {
+                this.prestige = 0;
+                this.reset();
+            }
+            
+            render() {
+                this.renderer.clear();
+                
+                switch (this.state) {
+                    case 'init':
+                    case 'start':
+                        this.renderer.drawStartScreen(this.input.isConnected());
+                        break;
+                        
+                    case 'playing':
+                        if (this.mode === '2d') {
+                            this.renderer.drawShape2D(this.shape2D, this.score);
+                        } else {
+                            this.renderer.drawShape3D(this.shape3D, this.score);
+                            this.renderer.draw3DTarget(this.shape3D);
+                        }
+                        this.renderer.drawHUD(
+                            this.level,
+                            this.mode,
+                            this.score,
+                            this.input.signals,
+                            this.difficulty,
+                            this.totalScore,
+                            this.mode === '2d' ? this.shape2D.shapeName : this.shape3D.shapeName,
+                            this.prestige
+                        );
+                        if (this.showUnlockFrames > 0) {
+                            this.renderer.drawUnlockScreen();
+                        }
+                        break;
+                        
+                    case 'paused':
+                        if (this.mode === '2d') {
+                            this.renderer.drawShape2D(this.shape2D, 0);
+                        } else {
+                            this.renderer.drawShape3D(this.shape3D, 0);
+                            this.renderer.draw3DTarget(this.shape3D);
+                        }
+                        this.renderer.drawPauseScreen();
+                        break;
+                        
+                    case 'quitconfirm':
+                        this.renderer.drawQuitConfirm();
+                        break;
+                        
+                    case 'win':
+                        this.renderer.drawWinScreen(this.level, this.startTime, this.totalScore, this.prestige);
+                        break;
+                }
+            }
+        }
+
+        const game = new Game();
+        game.init();
+    </script>
+</body>
+</html>

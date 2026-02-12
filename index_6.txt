@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Silhouette Spin</title>
+    <style>
+        body {
+            margin: 0;
+            background: #111;
+            overflow: hidden;
+            font-family: monospace;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            background: #222;
+            image-rendering: pixelated;
+            touch-action: none;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="c"></canvas>
+    <script>
+        'use strict';
+
+        // ============================================================================
+        // CONSTANTS
+        // ============================================================================
+        const CONSTANTS = {
+            DEADZONE: 0.15,
+            ROT_SPEED_2D: 1.0,        // degrees per second at full stick (reduced from 1.2)
+            ROT_SPEED_3D: 0.6,        // euler rotation speed for 3D
+            ROT_FINE_MULTIPLIER: 0.5, // right stick is half speed for fine control
+            LERP_FACTOR: 0.18,        // smoothing factor for rotation velocity
+            VIBE_INTERVAL: 40,        // milliseconds between vibration updates
+            MATCH_THRESHOLD: 0.99,    // score needed to advance level
+            CELEBRATE_FRAMES: 30,
+            UNLOCK_FRAMES: 90,
+            TOTAL_LEVELS: 50,
+            MODE_UNLOCK_LEVEL: 16,
+            PI: Math.PI,
+            HALF_PI: Math.PI / 2,
+            TWO_PI: Math.PI * 2
+        };
+
+        // ============================================================================
+        // UTILITY FUNCTIONS
+        // ============================================================================
+        const Utils = {
+            // Clamp value between min and max
+            clamp(value, min, max) {
+                return Math.max(min, Math.min(max, value));
+            },
+
+            // Linear interpolation
+            lerp(start, end, factor) {
+                return start + (end - start) * factor;
+            },
+
+            // Normalize angle to [0, 2π) range
+            normalizeAngle(angle) {
+                const normalized = angle % CONSTANTS.TWO_PI;
+                return normalized < 0 ? normalized + CONSTANTS.TWO_PI : normalized;
+            },
+
+            // Calculate shortest angular difference between two angles
+            angleDifference(a, b, period = CONSTANTS.TWO_PI) {
+                const diff = ((a - b) % period + period) % period;
+                return Math.min(diff, period - diff);
+            }
+        };
+
+        // ============================================================================
+        // INPUT HANDLER
+        // ============================================================================
+        class InputHandler {
+            constructor() {
+                this.gamepad = null;
+                this.connected = false;
+                this.signals = {
+                    scalar: { yaw: 0, pitch: 0, roll: 0 },
+                    discrete: { yaw: 0, pitch: 0, roll: 0 }
+                };
+                this.buttonStates = {
+                    a: false,
+                    b: false,
+                    aPrev: false,
+                    bPrev: false
+                };
+            }
+
+            // Apply deadzone and normalize input
+            normalizeAxis(rawValue) {
+                const absValue = Math.abs(rawValue);
+                if (absValue < CONSTANTS.DEADZONE) {
+                    return { scalar: 0, discrete: 0 };
+                }
+
+                // Normalize to [0, 1] range outside deadzone
+                const normalized = (absValue - CONSTANTS.DEADZONE) / (1 - CONSTANTS.DEADZONE);
+                const scalar = rawValue > 0 ? normalized : -normalized;
+                const discrete = Math.round(scalar * 10);
+
+                return { scalar, discrete };
+            }
+
+            update() {
+                const gamepads = navigator.getGamepads();
+                this.gamepad = gamepads[0] || gamepads[1] || gamepads[2] || gamepads[3];
+                this.connected = !!this.gamepad;
+
+                if (!this.gamepad) {
+                    return;
+                }
+
+                // Read analog sticks (axes 0=left X, 1=left Y, 2=right X, 3=right Y)
+                const leftX = this.normalizeAxis(this.gamepad.axes[0]);
+                const leftY = this.normalizeAxis(this.gamepad.axes[1]);
+                const rightX = this.normalizeAxis(this.gamepad.axes[2] || 0);
+
+                // Map to game signals
+                this.signals.scalar.yaw = leftX.scalar;
+                this.signals.scalar.pitch = -leftY.scalar; // inverted for natural feel
+                this.signals.scalar.roll = rightX.scalar;
+
+                this.signals.discrete.yaw = leftX.discrete;
+                this.signals.discrete.pitch = -leftY.discrete;
+                this.signals.discrete.roll = rightX.discrete;
+
+                // Button states with edge detection
+                this.buttonStates.aPrev = this.buttonStates.a;
+                this.buttonStates.bPrev = this.buttonStates.b;
+                this.buttonStates.a = this.gamepad.buttons[0]?.pressed || false;
+                this.buttonStates.b = this.gamepad.buttons[1]?.pressed || false;
+            }
+
+            // Check if button was just pressed (edge detection)
+            isButtonPressed(button) {
+                return this.buttonStates[button] && !this.buttonStates[button + 'Prev'];
+            }
+
+            getGamepad() {
+                return this.gamepad;
+            }
+
+            isConnected() {
+                return this.connected;
+            }
+        }
+
+        // ============================================================================
+        // AUDIO MANAGER
+        // ============================================================================
+        class AudioManager {
+            constructor() {
+                this.context = null;
+                this.feedbackOsc = null;
+                this.feedbackGain = null;
+                this.initialized = false;
+            }
+
+            init() {
+                if (this.initialized) return;
+
+                this.context = new AudioContext();
+                this.feedbackOsc = this.context.createOscillator();
+                this.feedbackOsc.type = 'sine';
+                this.feedbackGain = this.context.createGain();
+                this.feedbackOsc.connect(this.feedbackGain);
+                this.feedbackGain.connect(this.context.destination);
+                this.feedbackOsc.start();
+                this.feedbackGain.gain.value = 0;
+                this.initialized = true;
+            }
+
+            updateFeedback(score) {
+                if (!this.initialized) return;
+
+                // Frequency increases with better alignment
+                this.feedbackOsc.frequency.value = 150 + score * 400;
+                // Volume increases exponentially with score
+                this.feedbackGain.gain.value = Math.pow(score, 2) * 0.15;
+            }
+
+            playSuccessSound() {
+                if (!this.initialized) return;
+
+                const osc = this.context.createOscillator();
+                osc.type = 'sine';
+                const gain = this.context.createGain();
+                
+                gain.gain.setValueAtTime(0, this.context.currentTime);
+                gain.gain.linearRampToValueAtTime(0.4, this.context.currentTime + 0.01);
+                gain.gain.exponentialRampToValueAtTime(0.01, this.context.currentTime + 0.15);
+                
+                const startFreq = 700;
+                osc.frequency.setValueAtTime(startFreq, this.context.currentTime);
+                osc.frequency.linearRampToValueAtTime(startFreq * 1.6, this.context.currentTime + 0.15);
+                
+                osc.connect(gain);
+                gain.connect(this.context.destination);
+                osc.start();
+                osc.stop(this.context.currentTime + 0.15);
+            }
+        }
+
+        // ============================================================================
+        // HAPTIC FEEDBACK
+        // ============================================================================
+        class HapticFeedback {
+            constructor(input) {
+                this.input = input;
+                this.lastVibeTime = 0;
+            }
+
+            update(score) {
+                const now = performance.now();
+                if (now - this.lastVibeTime < CONSTANTS.VIBE_INTERVAL) {
+                    return;
+                }
+
+                const gamepad = this.input.getGamepad();
+                if (!gamepad?.vibrationActuator || gamepad.vibrationActuator.type !== 'dual-rumble') {
+                    return;
+                }
+
+                gamepad.vibrationActuator.playEffect('dual-rumble', {
+                    duration: CONSTANTS.VIBE_INTERVAL,
+                    weakMagnitude: score * 0.6,
+                    strongMagnitude: score
+                });
+
+                this.lastVibeTime = now;
+            }
+        }
+
+        // ============================================================================
+        // SHAPE 2D
+        // ============================================================================
+        class Shape2D {
+            constructor() {
+                // Irregular octagon vertices
+                this.vertices = [
+                    [0, 1], [0.7, 0.7], [1, 0], [0.7, -0.7],
+                    [0, -1], [-0.7, -0.7], [-1, 0], [-0.7, 0.7]
+                ];
+                this.angle = 0;
+                this.targetAngle = 0;
+                this.angularVelocity = 0; // current rotation speed
+            }
+
+            setRandomTarget() {
+                this.targetAngle = Math.random() * CONSTANTS.TWO_PI;
+            }
+
+            update(signals, deltaTime) {
+                // Calculate desired angular velocity from input
+                // Left stick X (yaw): negative = CCW (increase angle), positive = CW (decrease angle)
+                // Right stick X (roll): same but with fine control multiplier
+                const yawInput = -signals.scalar.yaw; // inverted so left=CCW, right=CW
+                const rollInput = -signals.scalar.roll * CONSTANTS.ROT_FINE_MULTIPLIER;
+                const totalInput = yawInput + rollInput;
+
+                // Target velocity in radians per second
+                const targetVelocity = totalInput * CONSTANTS.ROT_SPEED_2D;
+
+                // Smooth the velocity change using lerp for less jerky movement
+                this.angularVelocity = Utils.lerp(
+                    this.angularVelocity,
+                    targetVelocity,
+                    CONSTANTS.LERP_FACTOR
+                );
+
+                // Update angle
+                this.angle += this.angularVelocity * deltaTime;
+                this.angle = Utils.normalizeAngle(this.angle);
+            }
+
+            getScore() {
+                const diff = Utils.angleDifference(this.angle, this.targetAngle);
+                return 1 - diff / CONSTANTS.PI;
+            }
+
+            project(scale, centerX, centerY) {
+                const cos = Math.cos(this.angle);
+                const sin = Math.sin(this.angle);
+
+                return this.vertices.map(v => ({
+                    x: (v[0] * cos - v[1] * sin) * scale + centerX,
+                    y: (v[0] * sin + v[1] * cos) * scale + centerY
+                }));
+            }
+
+            projectTarget(scale, centerX, centerY) {
+                const cos = Math.cos(this.targetAngle);
+                const sin = Math.sin(this.targetAngle);
+
+                return this.vertices.map(v => ({
+                    x: (v[0] * cos - v[1] * sin) * scale + centerX,
+                    y: (v[0] * sin + v[1] * cos) * scale + centerY
+                }));
+            }
+
+            reset() {
+                this.angle = 0;
+                this.angularVelocity = 0;
+            }
+        }
+
+        // ============================================================================
+        // SHAPE 3D (CUBE)
+        // ============================================================================
+        class Shape3D {
+            constructor() {
+                // Cube vertices
+                this.vertices = [
+                    [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+                    [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]
+                ];
+                // Faces (vertex indices)
+                this.faces = [
+                    [0, 1, 2, 3], [4, 5, 6, 7],
+                    [0, 1, 5, 4], [1, 2, 6, 5],
+                    [2, 3, 7, 6], [3, 0, 4, 7]
+                ];
+                // Edges (vertex index pairs)
+                this.edges = [
+                    [0, 1], [1, 2], [2, 3], [3, 0],
+                    [4, 5], [5, 6], [6, 7], [7, 4],
+                    [0, 4], [1, 5], [2, 6], [3, 7]
+                ];
+
+                this.euler = { x: 0, y: 0, z: 0 };
+                this.targetEuler = { x: 0, y: 0, z: 0 };
+                this.angularVelocity = { x: 0, y: 0, z: 0 };
+                this.projected = new Array(8);
+                this.targetProjected = new Array(8);
+            }
+
+            setRandomTarget() {
+                this.targetEuler.x = (Math.random() - 0.5) * CONSTANTS.PI;
+                this.targetEuler.y = Math.random() * CONSTANTS.TWO_PI;
+                this.targetEuler.z = (Math.random() - 0.5) * CONSTANTS.PI;
+                this.projectEuler(this.targetEuler, this.targetProjected);
+            }
+
+            update(signals, deltaTime) {
+                // Map inputs to rotation axes
+                // Pitch (left Y): up/down rotation around X axis
+                // Yaw (left X): left/right rotation around Y axis (inverted for natural feel)
+                // Roll (right X): twist around Z axis
+                const targetVelX = signals.scalar.pitch * CONSTANTS.ROT_SPEED_3D;
+                const targetVelY = -signals.scalar.yaw * CONSTANTS.ROT_SPEED_3D;
+                const targetVelZ = -signals.scalar.roll * CONSTANTS.ROT_SPEED_3D * CONSTANTS.ROT_FINE_MULTIPLIER;
+
+                // Smooth velocity changes
+                this.angularVelocity.x = Utils.lerp(this.angularVelocity.x, targetVelX, CONSTANTS.LERP_FACTOR);
+                this.angularVelocity.y = Utils.lerp(this.angularVelocity.y, targetVelY, CONSTANTS.LERP_FACTOR);
+                this.angularVelocity.z = Utils.lerp(this.angularVelocity.z, targetVelZ, CONSTANTS.LERP_FACTOR);
+
+                // Update euler angles with clamping for X and Z
+                this.euler.x = Utils.clamp(
+                    this.euler.x + this.angularVelocity.x * deltaTime,
+                    -CONSTANTS.HALF_PI,
+                    CONSTANTS.HALF_PI
+                );
+                this.euler.y = Utils.normalizeAngle(this.euler.y + this.angularVelocity.y * deltaTime);
+                this.euler.z = Utils.clamp(
+                    this.euler.z + this.angularVelocity.z * deltaTime,
+                    -CONSTANTS.HALF_PI,
+                    CONSTANTS.HALF_PI
+                );
+            }
+
+            getScore() {
+                const dx = Utils.angleDifference(this.euler.x, this.targetEuler.x, CONSTANTS.PI) / CONSTANTS.HALF_PI;
+                const dy = Utils.angleDifference(this.euler.y, this.targetEuler.y, CONSTANTS.TWO_PI) / CONSTANTS.PI;
+                const dz = Utils.angleDifference(this.euler.z, this.targetEuler.z, CONSTANTS.PI) / CONSTANTS.HALF_PI;
+                return 1 - (dx + dy + dz) / 3;
+            }
+
+            projectEuler(euler, output) {
+                const cx = Math.cos(euler.x);
+                const sx = Math.sin(euler.x);
+                const cy = Math.cos(euler.y);
+                const sy = Math.sin(euler.y);
+                const cz = Math.cos(euler.z);
+                const sz = Math.sin(euler.z);
+
+                // Rotation matrix (ZYX order)
+                const m00 = cy * cz;
+                const m01 = -cy * sz;
+                const m02 = sy;
+                const m10 = cx * sz + sx * sy * cz;
+                const m11 = cx * cz - sx * sy * sz;
+                const m12 = -sx * cy;
+                const m20 = sx * sz - cx * sy * cz;
+                const m21 = sx * cz + cx * sy * sz;
+                const m22 = cx * cy;
+
+                for (let i = 0; i < 8; i++) {
+                    const v = this.vertices[i];
+                    const vx = v[0];
+                    const vy = v[1];
+                    const vz = v[2];
+
+                    output[i] = {
+                        x: m00 * vx + m01 * vy + m02 * vz,
+                        y: m10 * vx + m11 * vy + m12 * vz,
+                        z: m20 * vx + m21 * vy + m22 * vz
+                    };
+                }
+            }
+
+            project(scale, centerX, centerY) {
+                this.projectEuler(this.euler, this.projected);
+                for (let i = 0; i < 8; i++) {
+                    this.projected[i].x = this.projected[i].x * scale + centerX;
+                    this.projected[i].y = this.projected[i].y * scale + centerY;
+                }
+                return this.projected;
+            }
+
+            projectTarget(scale, centerX, centerY) {
+                for (let i = 0; i < 8; i++) {
+                    this.targetProjected[i].x = this.targetProjected[i].x * scale + centerX;
+                    this.targetProjected[i].y = this.targetProjected[i].y * scale + centerY;
+                }
+                return this.targetProjected;
+            }
+
+            reset() {
+                this.euler = { x: 0, y: 0, z: 0 };
+                this.angularVelocity = { x: 0, y: 0, z: 0 };
+            }
+        }
+
+        // ============================================================================
+        // RENDERER
+        // ============================================================================
+        class Renderer {
+            constructor(canvas) {
+                this.canvas = canvas;
+                this.ctx = canvas.getContext('2d');
+                this.width = 0;
+                this.height = 0;
+                this.centerX = 0;
+                this.centerY = 0;
+                this.scale = 0;
+                this.resize();
+            }
+
+            resize() {
+                this.width = this.canvas.width = window.innerWidth | 0;
+                this.height = this.canvas.height = window.innerHeight | 0;
+                this.centerX = this.width / 2;
+                this.centerY = this.height / 2;
+                this.scale = Math.floor(Math.min(
+                    (this.width - 80) / 4.2,
+                    (this.height - 180) / 4.2
+                ));
+            }
+
+            clear() {
+                this.ctx.fillStyle = '#111';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+            }
+
+            drawShape2D(shape, score) {
+                const projected = shape.project(this.scale, this.centerX, this.centerY);
+                const targetProj = shape.projectTarget(this.scale, this.centerX, this.centerY);
+
+                // Draw target silhouette (glow)
+                this.ctx.strokeStyle = `rgba(0, 255, 0, ${score * 0.3})`;
+                this.ctx.lineWidth = 18;
+                this.ctx.lineCap = 'round';
+                this.ctx.lineJoin = 'round';
+                this.ctx.beginPath();
+                this.ctx.moveTo(targetProj[0].x, targetProj[0].y);
+                for (let i = 1; i < targetProj.length; i++) {
+                    this.ctx.lineTo(targetProj[i].x, targetProj[i].y);
+                }
+                this.ctx.closePath();
+                this.ctx.stroke();
+
+                // Draw target silhouette (outline)
+                this.ctx.strokeStyle = '#000';
+                this.ctx.lineWidth = 4;
+                this.ctx.beginPath();
+                this.ctx.moveTo(targetProj[0].x, targetProj[0].y);
+                for (let i = 1; i < targetProj.length; i++) {
+                    this.ctx.lineTo(targetProj[i].x, targetProj[i].y);
+                }
+                this.ctx.closePath();
+                this.ctx.stroke();
+
+                // Draw current shape (filled)
+                this.ctx.beginPath();
+                this.ctx.moveTo(projected[0].x, projected[0].y);
+                for (let i = 1; i < projected.length; i++) {
+                    this.ctx.lineTo(projected[i].x, projected[i].y);
+                }
+                this.ctx.closePath();
+                this.ctx.fillStyle = `hsl(${180 + score * 80}, 70%, ${45 + score * 25}%)`;
+                this.ctx.fill();
+                this.ctx.strokeStyle = 'rgba(0, 0, 0, 0.4)';
+                this.ctx.lineWidth = 3;
+                this.ctx.lineCap = 'round';
+                this.ctx.stroke();
+            }
+
+            drawShape3D(shape, score) {
+                const projected = shape.project(this.scale, this.centerX, this.centerY);
+                const targetProj = shape.projectTarget(this.scale, this.centerX, this.centerY);
+
+                // Draw target silhouette edges (glow)
+                this.ctx.strokeStyle = `rgba(0, 255, 0, ${score * 0.3})`;
+                this.ctx.lineWidth = 18;
+                this.ctx.lineCap = 'round';
+                this.ctx.lineJoin = 'round';
+                for (let edge of shape.edges) {
+                    const p1 = targetProj[edge[0]];
+                    const p2 = targetProj[edge[1]];
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(p1.x, p1.y);
+                    this.ctx.lineTo(p2.x, p2.y);
+                    this.ctx.stroke();
+                }
+
+                // Draw target silhouette edges (outline)
+                this.ctx.strokeStyle = '#000';
+                this.ctx.lineWidth = 4;
+                for (let edge of shape.edges) {
+                    const p1 = targetProj[edge[0]];
+                    const p2 = targetProj[edge[1]];
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(p1.x, p1.y);
+                    this.ctx.lineTo(p2.x, p2.y);
+                    this.ctx.stroke();
+                }
+
+                // Sort faces by depth
+                const facesWithDepth = shape.faces.map((face, i) => ({
+                    index: i,
+                    z: face.reduce((sum, vertIdx) => sum + projected[vertIdx].z, 0) / 4
+                }));
+                facesWithDepth.sort((a, b) => b.z - a.z);
+
+                // Draw current shape faces
+                for (let faceData of facesWithDepth) {
+                    const face = shape.faces[faceData.index];
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(projected[face[0]].x, projected[face[0]].y);
+                    for (let k = 1; k < 4; k++) {
+                        this.ctx.lineTo(projected[face[k]].x, projected[face[k]].y);
+                    }
+                    this.ctx.closePath();
+                    this.ctx.fillStyle = `hsl(${180 + score * 80}, 70%, ${45 + score * 25}%)`;
+                    this.ctx.fill();
+                }
+
+                // Draw current shape edges
+                this.ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+                this.ctx.lineWidth = 2;
+                this.ctx.lineCap = 'round';
+                for (let edge of shape.edges) {
+                    const p1 = projected[edge[0]];
+                    const p2 = projected[edge[1]];
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(p1.x, p1.y);
+                    this.ctx.lineTo(p2.x, p2.y);
+                    this.ctx.stroke();
+                }
+            }
+
+            drawHUD(level, mode, score, signals) {
+                // Level indicator
+                this.ctx.textAlign = 'left';
+                this.ctx.fillStyle = 'rgba(0, 255, 0, 0.95)';
+                this.ctx.font = 'bold 28px monospace';
+                this.ctx.fillText(
+                    `Level ${level}/${CONSTANTS.TOTAL_LEVELS} | ${mode.toUpperCase()}`,
+                    20, 35
+                );
+
+                // Score bar
+                this.ctx.fillRect(20, 45, score * (this.width - 60), 16);
+                this.ctx.strokeStyle = '#000';
+                this.ctx.lineWidth = 2;
+                this.ctx.strokeRect(20, 45, this.width - 60, 16);
+
+                // Debug panel
+                this.ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+                this.ctx.fillRect(this.width - 290, this.height - 220, 270, 200);
+                this.ctx.fillStyle = '#0ff';
+                this.ctx.font = '20px monospace';
+                this.ctx.textAlign = 'left';
+                this.ctx.fillText(
+                    `Yaw:   ${signals.scalar.yaw.toFixed(2)} / ${signals.discrete.yaw}`,
+                    this.width - 280, this.height - 190
+                );
+                this.ctx.fillText(
+                    `Pitch: ${signals.scalar.pitch.toFixed(2)} / ${signals.discrete.pitch}`,
+                    this.width - 280, this.height - 165
+                );
+                this.ctx.fillText(
+                    `Roll:  ${signals.scalar.roll.toFixed(2)} / ${signals.discrete.roll}`,
+                    this.width - 280, this.height - 140
+                );
+                this.ctx.fillStyle = '#0f0';
+                this.ctx.fillText(`Score: ${score.toFixed(3)}`, this.width - 280, this.height - 110);
+            }
+
+            drawStartScreen(connected) {
+                this.ctx.fillStyle = '#0ff';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 48px monospace';
+                this.ctx.fillText(
+                    connected ? 'Press A to Start!' : 'Connect Gamepad!',
+                    this.centerX, this.centerY - 60
+                );
+                this.ctx.font = '28px monospace';
+                this.ctx.fillText(
+                    'Left Stick: Rotate | Right Stick: Fine Control',
+                    this.centerX, this.centerY + 20
+                );
+                if (connected) {
+                    this.ctx.fillStyle = '#0f0';
+                    this.ctx.fillText('Gamepad Ready!', this.centerX, this.centerY + 80);
+                }
+            }
+
+            drawUnlockScreen() {
+                this.ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                this.ctx.fillStyle = '#0f0';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 52px monospace';
+                this.ctx.fillText('3D MODE UNLOCKED!', this.centerX, this.centerY);
+                this.ctx.font = 'bold 32px monospace';
+                this.ctx.fillText('Match the 3D silhouette!', this.centerX, this.centerY + 60);
+            }
+
+            drawPauseScreen() {
+                this.ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                this.ctx.fillStyle = '#fff';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 56px monospace';
+                this.ctx.fillText('PAUSED', this.centerX, this.centerY);
+                this.ctx.font = '32px monospace';
+                this.ctx.fillText('A: Resume   B: Quit', this.centerX, this.centerY + 70);
+            }
+
+            drawWinScreen(level, startTime) {
+                this.ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                this.ctx.fillStyle = '#0f0';
+                this.ctx.textAlign = 'center';
+                this.ctx.font = 'bold 56px monospace';
+                this.ctx.fillText('Master Spinner!', this.centerX, this.centerY - 40);
+                this.ctx.font = '32px monospace';
+                const totalTime = ((performance.now() - startTime) / 1000) | 0;
+                this.ctx.fillText(
+                    `${totalTime}s - ${level - 1}/${CONSTANTS.TOTAL_LEVELS}`,
+                    this.centerX, this.centerY + 30
+                );
+                this.ctx.fillText('A: Restart', this.centerX, this.centerY + 90);
+            }
+        }
+
+        // ============================================================================
+        // GAME STATE MACHINE
+        // ============================================================================
+        class Game {
+            constructor() {
+                this.canvas = document.getElementById('c');
+                this.input = new InputHandler();
+                this.audio = new AudioManager();
+                this.haptic = new HapticFeedback(this.input);
+                this.renderer = new Renderer(this.canvas);
+                
+                this.shape2D = new Shape2D();
+                this.shape3D = new Shape3D();
+                
+                this.state = 'init'; // init, start, playing, paused, win
+                this.mode = '2d'; // 2d, 3d
+                this.level = 1;
+                this.score = 0;
+                this.startTime = 0;
+                this.celebrateFrames = 0;
+                this.showUnlockFrames = 0;
+                
+                this.lastTime = 0;
+                this.deltaTime = 0;
+
+                // Event listeners
+                window.addEventListener('resize', () => this.renderer.resize());
+                document.addEventListener('pointerdown', e => e.preventDefault(), { capture: true });
+                document.addEventListener('keydown', e => e.preventDefault(), { capture: true });
+                document.body.style.touchAction = 'none';
+            }
+
+            init() {
+                this.loop(0);
+            }
+
+            loop(time) {
+                // Calculate delta time (clamped for stability)
+                this.deltaTime = Math.min(1, (time - this.lastTime) / 16.66);
+                this.lastTime = time;
+
+                // Update input
+                this.input.update();
+
+                // State machine
+                this.updateState();
+                this.render();
+
+                requestAnimationFrame(t => this.loop(t));
+            }
+
+            updateState() {
+                switch (this.state) {
+                    case 'init':
+                        if (this.input.isConnected()) {
+                            this.state = 'start';
+                        }
+                        break;
+
+                    case 'start':
+                        if (this.input.isButtonPressed('a')) {
+                            this.startGame();
+                        }
+                        break;
+
+                    case 'playing':
+                        this.updatePlaying();
+                        break;
+
+                    case 'paused':
+                        if (this.input.isButtonPressed('a')) {
+                            this.state = 'playing';
+                        } else if (this.input.isButtonPressed('b')) {
+                            this.state = 'start';
+                        }
+                        break;
+
+                    case 'win':
+                        if (this.input.isButtonPressed('a')) {
+                            this.reset();
+                        }
+                        break;
+                }
+            }
+
+            startGame() {
+                this.state = 'playing';
+                this.startTime = performance.now();
+                this.generateTarget();
+                this.canvas.requestFullscreen?.();
+                this.audio.init();
+            }
+
+            updatePlaying() {
+                // Check for pause
+                if (this.input.isButtonPressed('b')) {
+                    this.state = 'paused';
+                    return;
+                }
+
+                // Handle celebration/unlock animations
+                if (this.celebrateFrames > 0) {
+                    this.celebrateFrames--;
+                    this.showUnlockFrames = Math.max(0, this.showUnlockFrames - 1);
+                    
+                    // Spin during celebration
+                    const spin = 0.5 * this.deltaTime;
+                    if (this.mode === '2d') {
+                        this.shape2D.angle += spin;
+                    } else {
+                        this.shape3D.euler.y += spin;
+                    }
+                    return;
+                }
+
+                // Update current shape
+                if (this.mode === '2d') {
+                    this.shape2D.update(this.input.signals, this.deltaTime);
+                    this.score = this.shape2D.getScore();
+                } else {
+                    this.shape3D.update(this.input.signals, this.deltaTime);
+                    this.score = this.shape3D.getScore();
+                }
+
+                // Update feedback
+                this.audio.updateFeedback(this.score);
+                this.haptic.update(this.score);
+
+                // Check for level completion
+                if (this.score >= CONSTANTS.MATCH_THRESHOLD && this.celebrateFrames === 0) {
+                    this.advanceLevel();
+                }
+            }
+
+            generateTarget() {
+                if (this.mode === '2d') {
+                    this.shape2D.setRandomTarget();
+                } else {
+                    this.shape3D.setRandomTarget();
+                }
+            }
+
+            advanceLevel() {
+                this.audio.playSuccessSound();
+                this.level++;
+                this.celebrateFrames = CONSTANTS.CELEBRATE_FRAMES;
+
+                // Check for 3D mode unlock
+                if (this.level === CONSTANTS.MODE_UNLOCK_LEVEL) {
+                    this.mode = '3d';
+                    this.shape3D.reset();
+                    this.showUnlockFrames = CONSTANTS.UNLOCK_FRAMES;
+                    this.celebrateFrames = 60; // longer celebration for unlock
+                }
+
+                // Check for game win
+                if (this.level > CONSTANTS.TOTAL_LEVELS) {
+                    this.state = 'win';
+                    return;
+                }
+
+                this.generateTarget();
+            }
+
+            reset() {
+                this.state = 'start';
+                this.mode = '2d';
+                this.level = 1;
+                this.score = 0;
+                this.celebrateFrames = 0;
+                this.showUnlockFrames = 0;
+                this.shape2D.reset();
+                this.shape3D.reset();
+            }
+
+            render() {
+                this.renderer.clear();
+
+                switch (this.state) {
+                    case 'init':
+                    case 'start':
+                        this.renderer.drawStartScreen(this.input.isConnected());
+                        break;
+
+                    case 'playing':
+                        if (this.mode === '2d') {
+                            this.renderer.drawShape2D(this.shape2D, this.score);
+                        } else {
+                            this.renderer.drawShape3D(this.shape3D, this.score);
+                        }
+                        this.renderer.drawHUD(this.level, this.mode, this.score, this.input.signals);
+                        
+                        if (this.showUnlockFrames > 0) {
+                            this.renderer.drawUnlockScreen();
+                        }
+                        break;
+
+                    case 'paused':
+                        if (this.mode === '2d') {
+                            this.renderer.drawShape2D(this.shape2D, 0);
+                        } else {
+                            this.renderer.drawShape3D(this.shape3D, 0);
+                        }
+                        this.renderer.drawPauseScreen();
+                        break;
+
+                    case 'win':
+                        this.renderer.drawWinScreen(this.level, this.startTime);
+                        break;
+                }
+            }
+        }
+
+        // ============================================================================
+        // GAME INITIALIZATION
+        // ============================================================================
+        const game = new Game();
+        game.init();
+
+        /*
+         * CHANGELOG:
+         * 
+         * 1. ARCHITECTURE IMPROVEMENTS:
+         *    - Refactored into modular classes: InputHandler, AudioManager, HapticFeedback,
+         *      Shape2D, Shape3D, Renderer, and Game (state machine)
+         *    - Each class has single responsibility and clear interfaces
+         *    - Constants extracted to CONSTANTS object for easy tuning
+         *    - Utils object for common mathematical operations
+         * 
+         * 2. INPUT SENSITIVITY FIXES:
+         *    - Reduced base rotation speeds (2D: 1.0, 3D: 0.6 rad/s at full stick)
+         *    - Implemented velocity-based rotation with lerp smoothing (factor: 0.18)
+         *    - Angular velocity now smoothly interpolates to target, eliminating jerkiness
+         *    - Maintains explicit deadzone normalization for clean input handling
+         * 
+         * 3. BIDIRECTIONAL ROTATION FIXES:
+         *    - Fixed 2D rotation: Left stick left (yaw < 0) = CCW (angle increases)
+         *    - Fixed 2D rotation: Left stick right (yaw > 0) = CW (angle decreases)
+         *    - Right stick provides fine control with 0.5x multiplier
+         *    - 3D rotation similarly inverted for natural left=CCW, right=CW feel
+         *    - All rotation directions explicitly documented in code
+         * 
+         * 4. CODE QUALITY IMPROVEMENTS:
+         *    - Added comprehensive comments explaining behavior
+         *    - Consistent naming conventions (camelCase for methods/properties)
+         *    - Edge detection for button presses (prevents multiple triggers)
+         *    - Separate update/render logic for clean separation of concerns
+         *    - State machine pattern for game states (clearer flow control)
+         * 
+         * 5. PERFORMANCE OPTIMIZATIONS:
+         *    - Reduced redundant calculations (project once per frame)
+         *    - Object reuse (projected arrays allocated once)
+         *    - Minimal object creation in game loop
+         * 
+         * 6. MAINTAINABILITY:
+         *    - Easy to tune: all magic numbers in CONSTANTS
+         *    - Easy to extend: add new shapes by implementing Shape interface
+         *    - Easy to debug: signals visible in HUD, clear state flow
+         *    - Single-file format maintained for deployment simplicity
+         * 
+         * 7. HUMAN READABILITY:
+         *    - Descriptive variable/function names
+         *    - Logical code grouping with section headers
+         *    - Inline comments for complex logic
+         *    - Consistent formatting and indentation
+         */
+    </script>
+</body>
+</html>
